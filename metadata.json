@@ -1,0 +1,6 @@
+{
+  "name": "VaultLink",
+  "description": "End-to-end encrypted file transfer and continuous sync for Android and Windows backed by Google Drive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
