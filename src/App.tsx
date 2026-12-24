@@ -25,6 +25,7 @@ import {
   googleSignIn,
   initAuth,
   logout,
+  restoreAccessToken,
 } from './lib/auth';
 import {
   clearPersistedVaultKey,
@@ -178,6 +179,8 @@ export default function App() {
     metaFileIdRef.current = metaFileId;
   }, [metaFileId]);
 
+  const syncOnRestoreRef = useRef(false);
+
   const showToast = useCallback((message: string, kind: 'info' | 'error' = 'info') => {
     setToast({ message, kind });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -248,7 +251,12 @@ export default function App() {
 
                 setVaultStage('ready');
                 setNeedsAuth(false);
-                setNeedsReauthBanner(true);
+                const savedToken = restoreAccessToken(existingUser.uid);
+                if (savedToken) {
+                  syncOnRestoreRef.current = true;
+                  setToken(savedToken);
+                }
+                setNeedsReauthBanner(!savedToken);
                 setIsCheckingAuth(false);
                 return;
               }
@@ -490,6 +498,11 @@ export default function App() {
   // Continuous polling + visibility sync when vault is unlocked & ready
   useEffect(() => {
     if (vaultStage !== 'ready' || !token || !folderId || !vaultKey) return;
+
+    if (syncOnRestoreRef.current) {
+      syncOnRestoreRef.current = false;
+      void syncNow({ silent: true });
+    }
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
