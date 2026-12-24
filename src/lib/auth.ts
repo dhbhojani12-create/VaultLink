@@ -36,8 +36,41 @@ function createDriveProvider(options?: { loginHint?: string; forceAccountPicker?
 }
 
 let isSigningIn = false;
-// OAuth access token stays strictly in JS memory (never written to localStorage/sessionStorage)
 let cachedAccessToken: string | null = null;
+
+// Google's access token lasts about 1 hour. Keep it until then so a refresh
+// or reopen does not ask for Reconnect again.
+const TOKEN_KEY = 'vaultlink.driveToken';
+const TOKEN_LIFETIME_MS = 55 * 60 * 1000;
+
+function saveToken(uid: string, token: string) {
+  try {
+    localStorage.setItem(TOKEN_KEY, JSON.stringify({ uid, token, expiresAt: Date.now() + TOKEN_LIFETIME_MS }));
+  } catch {
+    // storage unavailable: token stays in memory only
+  }
+}
+
+function removeSavedToken() {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export const restoreAccessToken = (uid: string): string | null => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(TOKEN_KEY) ?? 'null');
+    if (saved && saved.uid === uid && saved.expiresAt > Date.now()) {
+      cachedAccessToken = saved.token;
+      return saved.token;
+    }
+  } catch {
+    // ignore unreadable value
+  }
+  return null;
+};
 
 export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
@@ -71,6 +104,7 @@ export const googleSignIn = async (options?: {
       throw new Error('Could not obtain a Google Drive session token. Please try signing in again.');
     }
     cachedAccessToken = credential.accessToken;
+    saveToken(result.user.uid, cachedAccessToken);
     return { user: result.user, accessToken: cachedAccessToken };
   } finally {
     isSigningIn = false;
@@ -83,9 +117,11 @@ export const getAccessToken = (): string | null => {
 
 export const clearCachedToken = (): void => {
   cachedAccessToken = null;
+  removeSavedToken();
 };
 
 export const logout = async (): Promise<void> => {
   cachedAccessToken = null;
+  removeSavedToken();
   await auth.signOut();
 };
