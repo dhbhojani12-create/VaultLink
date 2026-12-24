@@ -440,7 +440,23 @@ export default function App() {
       }
     } catch (err) {
       console.error('Sign-in failed:', err);
-      setAuthNotice('Sign-in was cancelled or blocked. Please allow pop-ups and try again.');
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthNotice(
+          `This domain (${host}) is not authorized for Google sign-in yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains, then try again.`
+        );
+      } else if (code === 'auth/popup-closed-by-user') {
+        setAuthNotice('Sign-in pop-up was closed before finishing. Click Sign in with Google to try again.');
+      } else if (code === 'auth/popup-blocked') {
+        setAuthNotice('Your browser blocked the Google sign-in pop-up. Please allow pop-ups for this site and try again.');
+      } else {
+        setAuthNotice(
+          err instanceof Error && err.message
+            ? `Sign-in failed: ${err.message}`
+            : 'Sign-in was cancelled or blocked. Please allow pop-ups and try again.'
+        );
+      }
     } finally {
       setIsLoggingIn(false);
     }
