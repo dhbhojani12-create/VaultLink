@@ -64,6 +64,10 @@ export const InstallView: React.FC = () => {
               <span className="font-mono text-xs font-medium text-slate-400 mr-2">03.</span>
               Sign in with the same Google account and enter your master passphrase once to pair continuously.
             </li>
+            <li>
+              <span className="font-mono text-xs font-medium text-slate-400 mr-2">04.</span>
+              Share photos, files, or links from any Android app directly to <strong>VaultLink</strong> via the system Share menu.
+            </li>
           </ol>
         </section>
 

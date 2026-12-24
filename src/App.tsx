@@ -55,6 +55,10 @@ import {
   safeDownloadBlob,
   updateLocalDeviceName,
 } from './lib/device';
+import {
+  peekSharedPayloads,
+  removeSharedPayload,
+} from './lib/shareInbox';
 import { SignedOutLanding } from './components/SignedOutLanding';
 import { VaultSetup } from './components/VaultSetup';
 import { TransfersView } from './components/TransfersView';
@@ -147,12 +151,14 @@ export default function App() {
   const [confirmState, setConfirmState] = useState<ConfirmState>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [needsReauthBanner, setNeedsReauthBanner] = useState(false);
+  const [pendingShareCount, setPendingShareCount] = useState(0);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const localDeviceRef = useRef(getOrCreateLocalDeviceIdentity());
   const toastTimerRef = useRef<number | null>(null);
   const syncingRef = useRef(false);
+  const drainingSharesRef = useRef(false);
 
   const showToast = useCallback((message: string, kind: 'info' | 'error' = 'info') => {
     setToast({ message, kind });
@@ -921,6 +927,90 @@ export default function App() {
     }
   };
 
+  // Check for incoming Android Share Target items queued in IndexedDB
+  const refreshPendingShares = useCallback(async () => {
+    const queued = await peekSharedPayloads();
+    const totalCount = queued.reduce(
+      (sum, entry) => sum + entry.files.length + (entry.text || entry.url ? 1 : 0),
+      0
+    );
+    setPendingShareCount(totalCount);
+    return queued;
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('shared') === 'error') {
+      showToast('Could not read shared item from Android. Please try again.', 'error');
+      params.delete('shared');
+      const next = params.toString();
+      window.history.replaceState({}, '', `${window.location.pathname}${next ? `?${next}` : ''}`);
+    }
+    void refreshPendingShares();
+
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshPendingShares();
+      }
+    };
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('pageshow', handleResume);
+    return () => {
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('pageshow', handleResume);
+    };
+  }, [refreshPendingShares, showToast]);
+
+  // Drain queued Android shared files/notes immediately once unlocked and connected
+  useEffect(() => {
+    if (vaultStage !== 'ready' || !token || !folderId || !vaultKey) return;
+    if (pendingShareCount === 0 && !window.location.search.includes('shared=1')) return;
+    if (drainingSharesRef.current) return;
+
+    const drain = async () => {
+      drainingSharesRef.current = true;
+      try {
+        const queued = await peekSharedPayloads();
+        if (queued.length === 0) {
+          setPendingShareCount(0);
+          return;
+        }
+
+        setSection('transfers');
+        showToast('Encrypting and sending shared items from your device…');
+
+        for (const entry of queued) {
+          if (entry.files.length > 0) {
+            const reconstructed = entry.files.map(
+              (f) => new File([f.blob], f.name, { type: f.type || 'application/octet-stream' })
+            );
+            await handleUploadFiles(reconstructed);
+          }
+
+          const noteParts = [entry.text, entry.url].filter(Boolean);
+          if (noteParts.length > 0) {
+            const combined = noteParts.join('\n');
+            await handleSendNote(entry.title || 'Shared note', combined);
+          }
+
+          await removeSharedPayload(entry.id);
+        }
+
+        setPendingShareCount(0);
+        const params = new URLSearchParams(window.location.search);
+        if (params.has('shared')) {
+          params.delete('shared');
+          const next = params.toString();
+          window.history.replaceState({}, '', `${window.location.pathname}${next ? `?${next}` : ''}`);
+        }
+      } finally {
+        drainingSharesRef.current = false;
+      }
+    };
+
+    void drain();
+  }, [vaultStage, token, folderId, vaultKey, pendingShareCount]);
+
   // ---------- Render Guards ----------
 
   if (isCheckingAuth) {
@@ -946,6 +1036,7 @@ export default function App() {
           onSignOutDifferentAccount={() => void handleLogout()}
           darkMode={darkMode}
           onToggleDark={() => setDarkMode((d) => !d)}
+          pendingShareCount={pendingShareCount}
         />
         <OfflineIndicator />
       </>

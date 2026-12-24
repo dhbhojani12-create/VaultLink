@@ -12,6 +12,7 @@ interface SignedOutLandingProps {
   onSignOutDifferentAccount?: () => void;
   darkMode: boolean;
   onToggleDark: () => void;
+  pendingShareCount?: number;
 }
 
 export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
@@ -23,6 +24,7 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
   onSignOutDifferentAccount,
   darkMode,
   onToggleDark,
+  pendingShareCount = 0,
 }) => {
   return (
     <div className="min-h-screen bg-[#F6F7F9] text-slate-900 dark:bg-[#0D1117] dark:text-[#E6EDF3]">
@@ -84,6 +86,12 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
               />
               <PWAInstallButton variant="secondary" />
             </div>
+
+            {pendingShareCount > 0 && (
+              <div className="mt-4 max-w-xl rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-200">
+                {pendingShareCount} shared item{pendingShareCount === 1 ? '' : 's'} received from your phone. Sign in with Google to encrypt and send {pendingShareCount === 1 ? 'it' : 'them'} now.
+              </div>
+            )}
 
             {hasExistingSession && userEmail && (
               <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
