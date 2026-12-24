@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
   ArrowLeftRight,
   Download,
@@ -21,11 +20,14 @@ import type {
   VaultTransferItem,
 } from './types';
 import {
+  type AppUser,
   clearCachedToken,
+  getAuthMode,
   googleSignIn,
   initAuth,
   logout,
-  restoreAccessToken,
+  setTokenUpdatedListener,
+  silentRefreshAccessToken,
 } from './lib/auth';
 import {
   clearPersistedVaultKey,
@@ -130,7 +132,7 @@ export default function App() {
   // Auth state (access token kept strictly in memory)
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [needsAuth, setNeedsAuth] = useState(true);
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AppUser | null>(null);
   const [previousUserEmail, setPreviousUserEmail] = useState<string | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
@@ -165,9 +167,11 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const syncingRef = useRef(false);
   const drainingSharesRef = useRef(false);
-  const userRef = useRef<User | null>(null);
+  const userRef = useRef<AppUser | null>(null);
   const metaRef = useRef<VaultMeta | null>(null);
   const metaFileIdRef = useRef<string | null>(null);
+  const bootstrapVaultRef = useRef<((accessToken: string) => Promise<void>) | null>(null);
+  const refreshing401Ref = useRef(false);
 
   useEffect(() => {
     userRef.current = user;
@@ -179,8 +183,6 @@ export default function App() {
     metaFileIdRef.current = metaFileId;
   }, [metaFileId]);
 
-  const syncOnRestoreRef = useRef(false);
-
   const showToast = useCallback((message: string, kind: 'info' | 'error' = 'info') => {
     setToast({ message, kind });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -189,6 +191,31 @@ export default function App() {
 
   const handleAuthError = useCallback((err: unknown): boolean => {
     if (err instanceof DriveAuthError) {
+      if (getAuthMode() === 'worker' && !refreshing401Ref.current) {
+        refreshing401Ref.current = true;
+        void silentRefreshAccessToken()
+          .then((freshToken) => {
+            if (freshToken) {
+              setToken(freshToken);
+              setNeedsReauthBanner(false);
+            } else {
+              clearCachedToken();
+              setToken(null);
+              setNeedsReauthBanner(true);
+            }
+          })
+          .catch(() => {
+            clearCachedToken();
+            setToken(null);
+            setNeedsReauthBanner(true);
+            showToast('Google Drive session expired. Reconnect to keep syncing.', 'error');
+          })
+          .finally(() => {
+            refreshing401Ref.current = false;
+          });
+        return true;
+      }
+
       clearCachedToken();
       setToken(null);
       setNeedsReauthBanner(true);
@@ -198,16 +225,29 @@ export default function App() {
     return false;
   }, [showToast]);
 
-  // Listen to Firebase Auth state on load
+  // Listen to background silent token refreshes from the Cloudflare Worker
+  useEffect(() => {
+    setTokenUpdatedListener((freshToken) => {
+      setToken(freshToken);
+      setNeedsReauthBanner(false);
+    });
+    return () => setTokenUpdatedListener(null);
+  }, []);
+
+  // Listen to Auth state (Cloudflare Worker silent refresh on GitHub Pages, Firebase Auth elsewhere)
   useEffect(() => {
     const unsubscribe = initAuth(
       (signedInUser, accessToken) => {
+        userRef.current = signedInUser;
         setUser(signedInUser);
         setPreviousUserEmail(signedInUser.email);
         setToken(accessToken);
         setNeedsAuth(false);
         setNeedsReauthBanner(false);
         setIsCheckingAuth(false);
+        if (bootstrapVaultRef.current) {
+          void bootstrapVaultRef.current(accessToken);
+        }
       },
       (existingUser) => {
         setUser(existingUser);
@@ -251,12 +291,7 @@ export default function App() {
 
                 setVaultStage('ready');
                 setNeedsAuth(false);
-                const savedToken = restoreAccessToken(existingUser.uid);
-                if (savedToken) {
-                  syncOnRestoreRef.current = true;
-                  setToken(savedToken);
-                }
-                setNeedsReauthBanner(!savedToken);
+                setNeedsReauthBanner(true);
                 setIsCheckingAuth(false);
                 return;
               }
@@ -467,7 +502,9 @@ export default function App() {
         }
 
         setMetaFileId(metaResult.fileId);
+        metaFileIdRef.current = metaResult.fileId;
         setVaultMeta(metaResult.meta);
+        metaRef.current = metaResult.meta;
 
         // One-time setup: auto-unlock if this device already holds a valid non-extractable key
         const savedKey = await loadPersistedVaultKey(metaResult.meta.vaultId);
@@ -495,14 +532,35 @@ export default function App() {
     [syncNow, handleAuthError, showToast]
   );
 
+  useEffect(() => {
+    bootstrapVaultRef.current = bootstrapVault;
+  }, [bootstrapVault]);
+
+  // Retry silent Worker refresh if the app resumed while offline
+  useEffect(() => {
+    const handleReconnectRefresh = () => {
+      if (getAuthMode() === 'worker' && !token && navigator.onLine) {
+        void silentRefreshAccessToken().catch(() => {
+          // keep cached workspace visible
+        });
+      }
+    };
+    const handleVisibilityReconnect = () => {
+      if (document.visibilityState === 'visible') {
+        handleReconnectRefresh();
+      }
+    };
+    window.addEventListener('online', handleReconnectRefresh);
+    document.addEventListener('visibilitychange', handleVisibilityReconnect);
+    return () => {
+      window.removeEventListener('online', handleReconnectRefresh);
+      document.removeEventListener('visibilitychange', handleVisibilityReconnect);
+    };
+  }, [token]);
+
   // Continuous polling + visibility sync when vault is unlocked & ready
   useEffect(() => {
     if (vaultStage !== 'ready' || !token || !folderId || !vaultKey) return;
-
-    if (syncOnRestoreRef.current) {
-      syncOnRestoreRef.current = false;
-      void syncNow({ silent: true });
-    }
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
