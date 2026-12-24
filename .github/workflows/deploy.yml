@@ -27,6 +27,9 @@ jobs:
       - name: Install dependencies
         run: npm install
       - name: Build
+        env:
+          VITE_PUBLIC_ORIGIN: https://dhbhojani12-create.github.io
+          VITE_PUBLIC_BASE: /VaultLink/
         run: npm run build
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3

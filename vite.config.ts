@@ -6,8 +6,21 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const publicOrigin = (process.env.VITE_PUBLIC_ORIGIN ?? '').replace(/\/+$/, '');
+  const rawBase = process.env.VITE_PUBLIC_BASE ?? './';
+  const normalizedBase =
+    rawBase === './'
+      ? './'
+      : `/${rawBase.replace(/^\/+|\/+$/g, '')}/`;
+  const manifestRoot = normalizedBase === './' ? './' : normalizedBase;
+  const shareTargetAction =
+    publicOrigin && normalizedBase !== './'
+      ? `${publicOrigin}${normalizedBase}share-target`
+      : './share-target';
+  const iconPrefix = normalizedBase === './' ? '' : normalizedBase;
+
   return {
-    base: './',
+    base: normalizedBase,
     plugins: [
       react(),
       tailwindcss(),
@@ -16,19 +29,18 @@ export default defineConfig(() => {
         srcDir: 'src',
         filename: 'sw.ts',
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
-          id: './',
+          id: manifestRoot,
           name: 'VaultLink',
           short_name: 'VaultLink',
           description: 'End-to-end encrypted file transfer and continuous sync for Android and Windows backed by Google Drive.',
           theme_color: '#2563EB',
           background_color: '#F6F7F9',
           display: 'standalone',
-          start_url: './',
-          scope: './',
+          start_url: manifestRoot,
+          scope: manifestRoot,
           share_target: {
-            action: './share-target',
+            action: shareTargetAction,
             method: 'POST',
             enctype: 'multipart/form-data',
             params: {
@@ -45,15 +57,13 @@ export default defineConfig(() => {
                     'text/*',
                     'application/pdf',
                     'application/zip',
-                    'application/x-zip-compressed',
+                    'application/json',
                     'application/msword',
                     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
                     'application/vnd.ms-excel',
                     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                     'application/vnd.ms-powerpoint',
                     'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-                    'application/json',
-                    'application/octet-stream',
                     '.jpg',
                     '.jpeg',
                     '.png',
@@ -71,19 +81,19 @@ export default defineConfig(() => {
           },
           icons: [
             {
-              src: 'pwa-192x192.png',
+              src: `${iconPrefix}pwa-192x192.png`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: 'pwa-512x512.png',
+              src: `${iconPrefix}pwa-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: 'pwa-maskable-512x512.png',
+              src: `${iconPrefix}pwa-maskable-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -92,6 +102,7 @@ export default defineConfig(() => {
         },
         injectManifest: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/assets/aistudio/**'],
         },
         devOptions: {
           enabled: true,
