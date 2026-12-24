@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Check,
   Copy,
@@ -97,7 +97,6 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
 }) => {
   const [filter, setFilter] = useState<TransferFilter>('all');
   const [query, setQuery] = useState('');
-  const [isDragging, setIsDragging] = useState(false);
   const [showNoteComposer, setShowNoteComposer] = useState(false);
   const [noteTitle, setNoteTitle] = useState('');
   const [noteBody, setNoteBody] = useState('');
@@ -107,8 +106,6 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
   const [preview, setPreview] = useState<DecryptedPreviewState | null>(null);
   const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
   const [dropError, setDropError] = useState<string | null>(null);
-
-  const dragDepthRef = useRef(0);
 
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -139,34 +136,6 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
     const valid = arr.filter((f) => f.size <= MAX_FILE_SIZE_BYTES);
     if (valid.length > 0) {
       onUploadFiles(valid);
-    }
-  };
-
-  const handleDragEnter = (e: React.DragEvent) => {
-    e.preventDefault();
-    dragDepthRef.current++;
-    setIsDragging(true);
-  };
-
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-  };
-
-  const handleDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
-    dragDepthRef.current--;
-    if (dragDepthRef.current <= 0) {
-      dragDepthRef.current = 0;
-      setIsDragging(false);
-    }
-  };
-
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    dragDepthRef.current = 0;
-    setIsDragging(false);
-    if (e.dataTransfer.files?.length) {
-      validateAndDispatchFiles(e.dataTransfer.files);
     }
   };
 
@@ -252,17 +221,7 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
       />
 
       {/* Upload Dropzone & Quick Note Toggle */}
-      <div
-        onDragEnter={handleDragEnter}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
-        className={`rounded-xl border border-dashed transition-colors ${
-          isDragging
-            ? 'border-blue-600 bg-blue-50/70 dark:border-blue-400 dark:bg-blue-950/30'
-            : 'border-[#CBD2DC] bg-white dark:border-[#30363D] dark:bg-[#161B22]'
-        } p-6`}
-      >
+      <div className="rounded-xl border border-dashed border-[#CBD2DC] bg-white p-6 transition-colors hover:border-blue-400 dark:border-[#30363D] dark:bg-[#161B22] dark:hover:border-blue-500">
         <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center">
           <div className="flex items-start gap-3.5">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-600/10 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
@@ -270,10 +229,10 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
             </div>
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                {isDragging ? 'Release to encrypt and send' : 'Send encrypted files or notes'}
+                Send encrypted files or notes
               </h2>
               <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-400">
-                Drop files here or pick from your device. Everything is encrypted with AES-256-GCM before uploading (max 150 MB per file).
+                Drag and drop files anywhere on screen, or pick from your device. Everything is encrypted with AES-256-GCM before uploading (max 150 MB per file).
               </p>
             </div>
           </div>

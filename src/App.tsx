@@ -36,6 +36,7 @@ import {
   encryptFilePayload,
   encryptIndex,
   loadPersistedVaultKey,
+  MAX_FILE_SIZE_BYTES,
   verifyStoredKey,
 } from './lib/crypto';
 import {
@@ -160,6 +161,7 @@ export default function App() {
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [needsReauthBanner, setNeedsReauthBanner] = useState(false);
   const [pendingShareCount, setPendingShareCount] = useState(0);
+  const [isWindowDragging, setIsWindowDragging] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
@@ -172,6 +174,8 @@ export default function App() {
   const metaFileIdRef = useRef<string | null>(null);
   const bootstrapVaultRef = useRef<((accessToken: string) => Promise<void>) | null>(null);
   const refreshing401Ref = useRef(false);
+  const windowDragDepthRef = useRef(0);
+  const handleUploadFilesRef = useRef<((files: File[]) => Promise<void>) | null>(null);
 
   useEffect(() => {
     userRef.current = user;
@@ -736,7 +740,14 @@ export default function App() {
       return;
     }
 
-    for (const file of files) {
+    const oversized = files.filter((f) => f.size > MAX_FILE_SIZE_BYTES);
+    if (oversized.length > 0) {
+      showToast(`${oversized[0].name} exceeds the 150 MB in-browser encryption limit.`, 'error');
+    }
+    const validFiles = files.filter((f) => f.size <= MAX_FILE_SIZE_BYTES);
+    if (validFiles.length === 0) return;
+
+    for (const file of validFiles) {
       const taskId = crypto.randomUUID();
       const ctrl = new AbortController();
       abortControllersRef.current.set(taskId, ctrl);
@@ -1185,6 +1196,78 @@ export default function App() {
     void drain();
   }, [vaultStage, token, folderId, vaultKey, pendingShareCount]);
 
+  // Keep latest upload handler accessible to global drag-and-drop listeners
+  handleUploadFilesRef.current = handleUploadFiles;
+
+  // Full-window drag-and-drop handler so dropping files anywhere in VaultLink uploads immediately
+  useEffect(() => {
+    if (vaultStage !== 'ready') {
+      windowDragDepthRef.current = 0;
+      setIsWindowDragging(false);
+      return;
+    }
+
+    const hasFiles = (e: DragEvent) =>
+      Array.from(e.dataTransfer?.types ?? []).includes('Files');
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      windowDragDepthRef.current += 1;
+      setIsWindowDragging(true);
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = 'copy';
+      }
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      windowDragDepthRef.current = Math.max(0, windowDragDepthRef.current - 1);
+      if (windowDragDepthRef.current === 0) {
+        setIsWindowDragging(false);
+      }
+    };
+
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      windowDragDepthRef.current = 0;
+      setIsWindowDragging(false);
+      const dropped = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+      if (dropped.length > 0 && handleUploadFilesRef.current) {
+        setSection('transfers');
+        void handleUploadFilesRef.current(dropped);
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        windowDragDepthRef.current = 0;
+        setIsWindowDragging(false);
+      }
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [vaultStage]);
+
   // ---------- Render Guards ----------
 
   if (isCheckingAuth) {
@@ -1537,6 +1620,27 @@ export default function App() {
           if (!confirmBusy) setConfirmState(null);
         }}
       />
+
+      {/* Full-Window Drag-and-Drop Upload Overlay */}
+      {isWindowDragging && (
+        <div
+          role="region"
+          aria-label="Drop files to upload"
+          className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-6 backdrop-blur-[2px]"
+        >
+          <div className="flex w-full max-w-lg flex-col items-center justify-center rounded-2xl border-2 border-dashed border-blue-500 bg-white px-8 py-14 text-center shadow-2xl dark:border-blue-400 dark:bg-[#161B22]">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-600/10 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
+              <Upload className="h-7 w-7" />
+            </div>
+            <p className="font-display mt-4 text-lg font-bold text-slate-900 dark:text-white">
+              Drop files to encrypt &amp; send
+            </p>
+            <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
+              AES-256-GCM encrypted in your browser before uploading to Google Drive (max 150 MB per file).
+            </p>
+          </div>
+        </div>
+      )}
 
       <OfflineIndicator />
     </div>
