@@ -1,9 +1,11 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
-  signInWithPopup,
   GoogleAuthProvider,
   onAuthStateChanged,
+  setPersistence,
+  signInWithPopup,
   User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -11,13 +13,30 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
+// Explicitly persist Firebase user session across refreshes & PWA relaunches
+void setPersistence(auth, browserLocalPersistence).catch(() => {
+  // ignore in restricted environments
+});
+
 export const GOOGLE_DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive.file'];
 
-const provider = new GoogleAuthProvider();
-GOOGLE_DRIVE_SCOPES.forEach((scope) => provider.addScope(scope));
-provider.setCustomParameters({ prompt: 'select_account' });
+function createDriveProvider(options?: { loginHint?: string; forceAccountPicker?: boolean }) {
+  const provider = new GoogleAuthProvider();
+  GOOGLE_DRIVE_SCOPES.forEach((scope) => provider.addScope(scope));
+  const params: Record<string, string> = {};
+  if (options?.loginHint) {
+    params.login_hint = options.loginHint;
+  } else if (options?.forceAccountPicker !== false) {
+    params.prompt = 'select_account';
+  }
+  if (Object.keys(params).length > 0) {
+    provider.setCustomParameters(params);
+  }
+  return provider;
+}
 
 let isSigningIn = false;
+// OAuth access token stays strictly in JS memory (never written to localStorage/sessionStorage)
 let cachedAccessToken: string | null = null;
 
 export const initAuth = (
@@ -39,9 +58,13 @@ export const initAuth = (
   });
 };
 
-export const googleSignIn = async (): Promise<{ user: User; accessToken: string }> => {
+export const googleSignIn = async (options?: {
+  loginHint?: string;
+  forceAccountPicker?: boolean;
+}): Promise<{ user: User; accessToken: string }> => {
   try {
     isSigningIn = true;
+    const provider = createDriveProvider(options);
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {

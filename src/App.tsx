@@ -59,6 +59,11 @@ import {
   peekSharedPayloads,
   removeSharedPayload,
 } from './lib/shareInbox';
+import {
+  clearVaultCache,
+  loadVaultCache,
+  saveVaultCache,
+} from './lib/vaultCache';
 import { SignedOutLanding } from './components/SignedOutLanding';
 import { VaultSetup } from './components/VaultSetup';
 import { TransfersView } from './components/TransfersView';
@@ -159,6 +164,19 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const syncingRef = useRef(false);
   const drainingSharesRef = useRef(false);
+  const userRef = useRef<User | null>(null);
+  const metaRef = useRef<VaultMeta | null>(null);
+  const metaFileIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+  useEffect(() => {
+    metaRef.current = vaultMeta;
+  }, [vaultMeta]);
+  useEffect(() => {
+    metaFileIdRef.current = metaFileId;
+  }, [metaFileId]);
 
   const showToast = useCallback((message: string, kind: 'info' | 'error' = 'info') => {
     setToast({ message, kind });
@@ -192,8 +210,55 @@ export default function App() {
         setUser(existingUser);
         setPreviousUserEmail(existingUser?.email ?? null);
         setToken(null);
-        setNeedsAuth(true);
-        setIsCheckingAuth(false);
+
+        if (!existingUser) {
+          setNeedsAuth(true);
+          setIsCheckingAuth(false);
+          return;
+        }
+
+        // Firebase session persisted across refresh: restore real encrypted workspace from IndexedDB
+        // so the user isn't kicked back to the marketing landing page every refresh.
+        void (async () => {
+          try {
+            const cached = await loadVaultCache(existingUser.uid);
+            if (cached?.meta && cached.folderId) {
+              const savedKey = await loadPersistedVaultKey(cached.meta.vaultId);
+              if (savedKey && (await verifyStoredKey(savedKey, cached.meta))) {
+                setFolderId(cached.folderId);
+                setMetaFileId(cached.metaFileId);
+                setIndexFileId(cached.indexFileId);
+                setVaultMeta(cached.meta);
+                setVaultKey(savedKey);
+                setLastSyncedAt(cached.lastSyncedAt);
+
+                if (cached.encryptedIndex) {
+                  try {
+                    const decrypted = await decryptIndex(savedKey, cached.encryptedIndex);
+                    setItems(
+                      [...decrypted.items].sort(
+                        (a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime()
+                      )
+                    );
+                    setDevices(decrypted.devices);
+                  } catch {
+                    // ignore corrupted local cache; live sync will overwrite
+                  }
+                }
+
+                setVaultStage('ready');
+                setNeedsAuth(false);
+                setNeedsReauthBanner(true);
+                setIsCheckingAuth(false);
+                return;
+              }
+            }
+          } catch {
+            // fall through to auth gate
+          }
+          setNeedsAuth(true);
+          setIsCheckingAuth(false);
+        })();
       }
     );
     return unsubscribe;
@@ -220,6 +285,19 @@ export default function App() {
       }
       const rawBuf = await downloadDriveFile(accessToken, existing.id);
       const payload = await decryptIndex(key, rawBuf);
+      const activeUid = userRef.current?.uid;
+      const activeMeta = metaRef.current;
+      if (activeUid && activeMeta) {
+        void saveVaultCache({
+          uid: activeUid,
+          folderId: activeFolderId,
+          metaFileId: metaFileIdRef.current,
+          indexFileId: existing.id,
+          meta: activeMeta,
+          encryptedIndex: rawBuf,
+          lastSyncedAt: new Date().toISOString(),
+        });
+      }
       return { indexFileId: existing.id, payload };
     },
     []
@@ -246,6 +324,7 @@ export default function App() {
         blob: encBlob,
         existingFileId: existingIdxId,
       });
+      const syncedIso = new Date().toISOString();
       setIndexFileId(newFileId);
       setItems(
         [...updatedPayload.items].sort(
@@ -253,7 +332,21 @@ export default function App() {
         )
       );
       setDevices(updatedPayload.devices);
-      setLastSyncedAt(new Date().toISOString());
+      setLastSyncedAt(syncedIso);
+      const activeUid = userRef.current?.uid;
+      const activeMeta = metaRef.current;
+      if (activeUid && activeMeta) {
+        const encBuf = await encBlob.arrayBuffer();
+        void saveVaultCache({
+          uid: activeUid,
+          folderId: activeFolderId,
+          metaFileId: metaFileIdRef.current,
+          indexFileId: newFileId,
+          meta: activeMeta,
+          encryptedIndex: encBuf,
+          lastSyncedAt: syncedIso,
+        });
+      }
       return newFileId;
     },
     []
@@ -431,14 +524,17 @@ export default function App() {
     setIsLoggingIn(true);
     setAuthNotice(null);
     try {
-      const result = await googleSignIn();
+      const hintEmail = previousUserEmail || user?.email || undefined;
+      const result = await googleSignIn(
+        hintEmail ? { loginHint: hintEmail, forceAccountPicker: false } : { forceAccountPicker: true }
+      );
       setUser(result.user);
       setPreviousUserEmail(result.user.email);
       setToken(result.accessToken);
       setNeedsAuth(false);
       setNeedsReauthBanner(false);
 
-      // If vault is already unlocked in memory (e.g. token expired mid-session), just sync
+      // If vault is already unlocked in memory (e.g. token expired or page refreshed), just sync
       if (vaultStage === 'ready' && folderId && vaultKey) {
         await syncNow({ tokenOverride: result.accessToken, sendHeartbeat: true });
       } else {
@@ -469,7 +565,9 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    const uid = user?.uid;
     await logout();
+    await clearVaultCache(uid);
     setToken(null);
     setUser(null);
     setNeedsAuth(true);
@@ -503,6 +601,8 @@ export default function App() {
 
     if (args.isNewVault) {
       const createdMetaId = await writeVaultMeta(token, activeFolder, args.meta, metaFileId);
+      metaFileIdRef.current = createdMetaId;
+      metaRef.current = args.meta;
       setMetaFileId(createdMetaId);
       setVaultMeta(args.meta);
       setVaultKey(args.key);
@@ -525,6 +625,7 @@ export default function App() {
       setVaultStage('ready');
       showToast('Encrypted vault created in Google Drive.');
     } else {
+      metaRef.current = args.meta;
       setVaultMeta(args.meta);
       setVaultKey(args.key);
       setVaultStage('ready');
@@ -851,9 +952,10 @@ export default function App() {
     }
   };
 
-  // Lock vault on this device only (clears IndexedDB non-extractable key)
+  // Lock vault on this device only (clears IndexedDB non-extractable key & cache)
   const handleLockVault = async () => {
     await clearPersistedVaultKey(vaultMeta?.vaultId);
+    await clearVaultCache(user?.uid);
     setVaultKey(null);
     setVaultStage('unlock');
     setItems([]);
@@ -907,6 +1009,7 @@ export default function App() {
         }
         await deleteDriveFile(token, folderId);
         await clearPersistedVaultKey(vaultMeta?.vaultId);
+        await clearVaultCache(user?.uid);
         setFolderId(null);
         setMetaFileId(null);
         setIndexFileId(null);
@@ -1191,13 +1294,15 @@ export default function App() {
             <PWAInstallButton variant="compact" className="hidden sm:inline-flex" />
             <button
               type="button"
-              onClick={() => void syncNow()}
-              disabled={isSyncing}
+              onClick={() => (token ? void syncNow() : void handleLogin())}
+              disabled={isSyncing || isLoggingIn}
               aria-label="Sync with Google Drive"
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E4E7EC] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap shrink-0 dark:border-[#30363D] dark:bg-[#0D1117] dark:text-slate-200 dark:hover:bg-slate-800"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">{isSyncing ? 'Syncing…' : 'Sync'}</span>
+              <RefreshCw className={`h-3.5 w-3.5 ${isSyncing || isLoggingIn ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">
+                {isSyncing ? 'Syncing…' : token ? 'Sync' : 'Reconnect'}
+              </span>
             </button>
             <button
               type="button"
@@ -1213,17 +1318,20 @@ export default function App() {
           </div>
         </header>
 
-        {/* Inline Google Drive Re-auth Prompt (preserves local unlocked key) */}
+        {/* Inline Google Drive Re-auth Prompt (preserves local unlocked key & cached workspace) */}
         {needsReauthBanner && (
           <div className="border-b border-amber-200 bg-amber-50 px-4 py-3 sm:px-6 dark:border-amber-800/60 dark:bg-amber-950/50">
             <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
-              <span>Your Google Drive access token expired. Reconnect to resume syncing (your vault stays unlocked on this device).</span>
+              <span>
+                You’re still signed in and your vault is unlocked locally. Click <strong>Reconnect Drive</strong> to resume live Google Drive syncing.
+              </span>
               <button
                 type="button"
                 onClick={() => void handleLogin()}
-                className="rounded-md bg-amber-600 px-3 py-1.5 font-semibold text-white hover:bg-amber-700 whitespace-nowrap"
+                disabled={isLoggingIn}
+                className="rounded-md bg-amber-600 px-3 py-1.5 font-semibold text-white hover:bg-amber-700 disabled:opacity-60 whitespace-nowrap"
               >
-                Reconnect Drive
+                {isLoggingIn ? 'Reconnecting…' : 'Reconnect Drive'}
               </button>
             </div>
           </div>
